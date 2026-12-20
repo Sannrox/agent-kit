@@ -133,6 +133,14 @@ out="$(wrap)" || fail "self-test: the wrapper did not check a feature-branch kit
 kg "$kfx/kit" checkout -q main && kg "$kfx/origin" commit -q --allow-empty -m newer
 out="$(wrap)" || fail "self-test: the wrapper failed on a kit checkout on main: $out"
 [ "$(kg "$kfx/kit" rev-parse HEAD)" = "$(kg "$kfx/origin" rev-parse HEAD)" ] || fail "self-test: the wrapper did not fast-forward a kit checkout on main"
+
+# #91: --render replaces a drifted vendored wrapper while that wrapper is the
+# running script. Bash reads a script as it runs, so an in-place rewrite makes
+# it resume at a stale offset; the older copy here is longer than kit main.
+{ printf '# an older vendored copy\n%.0s' $(seq 40); cat scripts/validate-workflow-skills.sh; } > "$tmp/scripts/validate-workflow-skills.sh"
+out="$(AGENT_KIT_DIR="$ROOT" bash "$tmp/scripts/validate-workflow-skills.sh" --render 2>&1)" && grep -Fqx 'workflow skill check passed' <<<"$out" \
+  || fail "self-test: --render of a drifted wrapper did not finish the running wrapper: $out"
+cmp -s scripts/validate-workflow-skills.sh "$tmp/scripts/validate-workflow-skills.sh" || fail "self-test: --render did not restore the drifted wrapper"
 rm -rf "$kfx"
 
 # Self-test: frontier.sh against a fake gh serving fixture Issues of o/r.
