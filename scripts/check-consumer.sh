@@ -66,10 +66,16 @@ done
 
 for f in $scripts; do
   [ -f "${kit}/scripts/${f}" ] || { fail "script ${f} does not exist in agent-kit main"; continue; }
-  # Write content only: an existing file keeps the mode the consumer tracks,
-  # and a new one is created without the executable bit (scripts run through
-  # their interpreter).
-  if [ "$mode" = "--render" ]; then cat "${kit}/scripts/${f}" > "${root}/scripts/${f}"; fi
+  # Replace, never rewrite in place: the vendored wrapper may be the script
+  # bash is running, and bash reads it as it goes (#91). The temp file copies
+  # the existing file first so it keeps the mode the consumer tracks; a new
+  # one is created without the executable bit (scripts run through their
+  # interpreter).
+  if [ "$mode" = "--render" ]; then
+    dest="${root}/scripts/${f}"; next="${dest}.render.$$"
+    if [ -e "$dest" ]; then cp "$dest" "$next"; else : > "$next"; fi
+    cat "${kit}/scripts/${f}" > "$next" && mv -f "$next" "$dest"
+  fi
   cmp -s "${kit}/scripts/${f}" "${root}/scripts/${f}" || fail "scripts/${f} differs from agent-kit main (run --render)"
 done
 
