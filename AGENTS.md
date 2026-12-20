@@ -30,8 +30,16 @@ request.
   `scripts/release/` behavior and the release workflow invariants, asserted
   on parsed YAML. `tests/release/test_workflows.py` needs PyYAML
   (`python3 -m pip install --require-hashes -r tests/requirements.txt`).
+- `SKILL_EVAL_AGENT='<command>' python3 scripts/skill-eval.py <skill>` measures
+  whether a skill improves outcomes: it runs the cases in
+  `tests/evals/cases/<skill>/` with and without the skill (`--arm` adds a
+  variant) and reports pass rate, tokens, and time per arm. It calls a model
+  on every run, so it is on demand, never a CI gate; `--max-runs` and
+  `--max-cost-usd` bound the spend. The agent command stays outside the
+  repository; the script's docstring states its contract.
 - CI (`.github/workflows/ci.yml`) runs the skill gate, ShellCheck, the
-  workflow lint, and the release tests.
+  workflow lint, and the release tests. The release-test step also runs the
+  eval runner's offline tests.
 
 GitHub Issues are the planning source of truth. Shared skills stay in
 `skills/`. This repository uses its own canonical skills instead of stubs:
