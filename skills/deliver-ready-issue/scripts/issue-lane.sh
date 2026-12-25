@@ -67,6 +67,12 @@
 # retried blindly. Success requires the merge on the default branch and the
 # Issue closed; only then is the claim branch deleted.
 #
+# push refuses a commit message, and land a Pull Request title or body, that
+# contains this machine's home directory, checkout path, or host name. The
+# refusal names the field and the kind of value, never the value. --yes does
+# not override it. A host name that could be an ordinary word is not checked
+# (see refuse_private).
+#
 # Usage:
 #   bash issue-lane.sh capacity [--json]
 #   bash issue-lane.sh capacity --self-test
@@ -582,6 +588,52 @@ held_locally() {
   { git log -g --format=%H HEAD 2>/dev/null; git log -g --format=%H "refs/heads/$1" 2>/dev/null; } | grep -x "$2" >/dev/null
 }
 
+# Fail when text $2 (named $1 in the message) contains a private value of this
+# machine, ignoring case. A value matches only as a whole name, so /home/al
+# does not match /home/alice. A path of one component (/root, /app) says
+# nothing about the machine and is not checked. The checkout is checked as git
+# resolves it and as the shell reached it through a symlink. The first label
+# of the host name is checked too, but only when it has five or more
+# characters, is not letters only, and is not a stock model name; otherwise it
+# could be an ordinary word.
+refuse_private() {
+  local host label checkout prefix shell_checkout kinds
+  host="$(uname -n)"
+  label="${host%%.*}"
+  case "$host" in localhost*) host="" ;; *.*) ;; *) host="" ;; esac
+  case "$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')" in
+    ? | ?? | ??? | ???? | localhost* | macbook-pro | macbook-air | mac-mini | mac-studio | mac-pro) label="" ;;
+    *[!a-z]*) ;;
+    *) label="" ;;
+  esac
+  checkout="$(git rev-parse --show-toplevel 2>/dev/null)" || checkout=""
+  prefix="$(git rev-parse --show-prefix 2>/dev/null)" || prefix=""
+  shell_checkout="${PWD%"/${prefix%/}"}"
+  [ "$shell_checkout" -ef "$checkout" ] || shell_checkout=""
+  kinds="$(printf '%s\n' "$2" | LC_ALL=C P_HOME="${HOME%/}" P_CHECKOUT="$checkout" P_SHELL_CHECKOUT="$shell_checkout" P_HOST="$host" P_LABEL="$label" awk '
+    function holds_path(path) { return path ~ /^\/.*[^\/]\/./ && holds(path, 1) }
+    function holds(value, anywhere,   rest, before, at) {
+      if (value == "") return 0
+      value = tolower(value); rest = tolower($0); before = ""
+      while ((at = index(rest, value)) > 0) {
+        if (at > 1) before = substr(rest, at - 1, 1)
+        if ((anywhere || before !~ /[a-z0-9.-]/) && substr(rest, at + length(value), 1) !~ /[a-z0-9_-]/) return 1
+        before = substr(rest, at, 1); rest = substr(rest, at + 1)
+      }
+      return 0
+    }
+    holds_path(ENVIRON["P_HOME"]) { home = 1 }
+    holds_path(ENVIRON["P_CHECKOUT"]) || holds_path(ENVIRON["P_SHELL_CHECKOUT"]) { checkout = 1 }
+    holds(ENVIRON["P_HOST"]) || holds(ENVIRON["P_LABEL"]) { host = 1 }
+    END {
+      if (home) kinds = kinds ", home directory"
+      if (checkout) kinds = kinds ", checkout path"
+      if (host) kinds = kinds ", host name"
+      print substr(kinds, 3)
+    }')"
+  [ -z "$kinds" ] || fail "the $1 contains a private value of this machine (${kinds}); remove it and run ${command_name} again"
+}
+
 # The Pull Request fields land decides on. Check runs report status plus
 # conclusion; commit statuses report state.
 land_pr_json() {
@@ -589,7 +641,7 @@ land_pr_json() {
     query($owner: String!, $name: String!, $n: Int!) {
       repository(owner: $owner, name: $name) {
         pullRequest(number: $n) {
-          number title state isDraft isCrossRepository baseRefName headRefName headRefOid mergeStateStatus
+          number title body state isDraft isCrossRepository baseRefName headRefName headRefOid mergeStateStatus
           autoMergeRequest { enabledAt }
           mergeCommit { oid }
           closingIssuesReferences(first: 20) { nodes { number } }
@@ -929,6 +981,8 @@ case "$command_name" in
     current="$(git rev-parse --abbrev-ref HEAD)"
     printf '%s' "$current" | grep -Eq "^[^/]+/${issue}(-[^/]*)?\$" \
       || fail "check out the lane branch of #${issue} first (on ${current})"
+    # gh-verified-push.sh publishes the message of HEAD only.
+    refuse_private "commit message" "$(git log -1 --format=%B HEAD)"
     origin_is_repo || fail "origin is not ${repo}; push from a checkout of ${repo}"
     remote_tip="$(git ls-remote --exit-code origin "refs/heads/${current}")" \
       || fail "${current} is not readable on origin; claim #${issue} first"
@@ -1033,6 +1087,9 @@ case "$command_name" in
 
     deadline=$(( $(date +%s) + timeout_min * 60 ))
     while :; do
+      # Every snapshot, because the title can change while land watches.
+      refuse_private "Pull Request title" "$(printf '%s' "$snapshot" | jq -r .title)"
+      refuse_private "Pull Request body" "$(printf '%s' "$snapshot" | jq -r '.body // ""')"
       # Decide only on a complete view of the checks.
       [ "$(printf '%s' "$snapshot" | jq -r '.checksComplete != false')" = true ] \
         || { printf 'issue-lane: #%s has more checks than land reads; merge it by hand\n' "$land_pr" >&2; exit 5; }
