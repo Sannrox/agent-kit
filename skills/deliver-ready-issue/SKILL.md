@@ -224,8 +224,9 @@ mark the Issue unless documented maintainer policy requires it.
    the worktree to the published commit, so local `HEAD` is the Pull Request
    head. It refuses (exit 3) a lane whose owner marker does not match
    `LANE_TOKEN`, unless the maintainer approved `--yes`. It refuses a dirty
-   tree, a branch outside the lane, a branch that was never claimed, and a
-   checkout that does not descend from the published
+   tree, a commit message that contains this machine's home directory,
+   checkout path, or host name, a branch outside the lane, a branch that was
+   never claimed, and a checkout that does not descend from the published
    branch. `push` refuses a rebased or merged branch, even one that keeps
    the published tree. Refresh after a publish by rebasing onto `main`, never
    by merging it, then publish with `push <issue> --rebased`: it publishes the
@@ -268,7 +269,9 @@ mark the Issue unless documented maintainer policy requires it.
    ```
 
    Like `push`, it refuses (exit 3) a lane that is not yours unless the
-   maintainer approved `--yes`. It watches the checks until every required
+   maintainer approved `--yes`. It also refuses a Pull Request title or body
+   that contains this machine's home directory, checkout path, or host name;
+   edit the text and land again. It watches the checks until every required
    check passes (every check when the repository requires none), naming any
    optional check still running, then squash-merges with local `HEAD` as the merge
    precondition (pass `--head <sha>` for another reviewed commit), so GitHub

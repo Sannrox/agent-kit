@@ -198,7 +198,7 @@ flowchart TD
     base -->|"no"| refresh["Refresh onto main,<br/>rerun affected checks"]
     refresh --> precheck
     base -->|"yes"| precheck[["verify-change on the<br/>committed candidate"]]
-    precheck --> push["issue-lane.sh push"]
+    precheck --> push["issue-lane.sh push, refused while the commit message<br/>holds a private value of this machine"]
     push --> postcheck[["verify-change on the published SHA"]]
     postcheck --> pr["Draft Pull Request,<br/>then mark it ready"]
     pr --> ceiling{"Ceiling"}
@@ -206,6 +206,8 @@ flowchart TD
     ceiling -->|"Land"| land["issue-lane.sh land waits for the required checks and<br/>squash-merges pinned to the reviewed head"]
     land --> result{"Result"}
     result -->|"head moved"| rereview["Review the new head"]
+    result -->|"private value in the<br/>title or body"| reword["Edit the Pull Request text"]
+    reword --> land
     result -->|"timed out"| again["Not mergeable yet:<br/>keep watching"]
     result -->|"failed check, conflict,<br/>or behind main"| cause{"Caused by<br/>this change?"}
     cause -->|"yes"| repair["Fix, push"]

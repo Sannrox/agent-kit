@@ -375,6 +375,13 @@ case "\$1" in
 esac
 FAKE
 chmod +x "$land/bin/git"
+# The fake uname serves the host name from host.
+cat > "$land/bin/uname" <<'FAKE'
+#!/bin/sh
+[ "$1" = -n ] && exec cat "$FAKE/host"
+echo "fake uname: unexpected $*" >&2; exit 1
+FAKE
+chmod +x "$land/bin/uname"; echo server > "$land/host"
 H=1111111111111111111111111111111111111111
 snap() { # state head auto(true|false) checks merge-state
   jq -cn --arg s "$1" --arg h "$2" --argjson a "$3" --argjson c "$4" --arg m "$5" \
@@ -391,7 +398,7 @@ optional_red='[{"name":"ci","status":"COMPLETED","conclusion":"SUCCESS","isRequi
 lane_agent=a lane_token=lane-token-7
 lane() { # expected-exit dir args...; LANE_AGENT and LANE_TOKEN from lane_agent and lane_token
   local code=0 want="$1" dir="$2"; shift 2
-  out="$(cd "$dir" && FAKE="$land" ISSUE_LANE_POLL_SECONDS=0 PATH="$land/bin:$PATH" \
+  out="$(cd "$dir" && FAKE="$land" ISSUE_LANE_POLL_SECONDS=0 PATH="$land/bin:$PATH" HOME="$land/home" \
     LANE_AGENT="$lane_agent" LANE_TOKEN="$lane_token" \
     bash "$ROOT/skills/deliver-ready-issue/scripts/issue-lane.sh" "$@" 2>&1)" || code=$?
   [ "$code" = "$want" ] || fail "self-test: issue-lane $* exited $code, expected $want: $out"
@@ -497,6 +504,20 @@ if grep -q 'merge_method' "$land/calls"; then fail "self-test: land merged befor
 snap OPEN "$H" false '[]' CLEAN | jq -c '.checksComplete = false' > "$land/seq"
 run_land 5
 if grep -q 'merge_method' "$land/calls"; then fail "self-test: land merged without seeing every check"; fi
+# #103: a private value in the Pull Request text stops the merge and is not
+# printed; longer names and a host name that is an ordinary word do not.
+echo Build-Box7.example > "$land/host"; : > "$land/calls"
+snap OPEN "$H" false '[]' CLEAN | jq -c '.body = "ran on\nbuild-box7, ok"' > "$land/seq"
+run_land 1
+printf '%s\n' "$out" | grep -q 'Pull Request body.*(host name)' || fail "self-test: land did not name the field and kind: $out"
+if printf '%s\n' "$out" | grep -qi 'build-box7'; then fail "self-test: land printed the private value"; fi
+snap OPEN "$H" false '[]' CLEAN | jq -c --arg t "fix: -I$land/home/x" '.title = $t' > "$land/seq"
+run_land 1
+if grep -q 'merge_method' "$land/calls"; then fail "self-test: land merged private text"; fi
+echo server > "$land/host"
+{ snap OPEN "$H" false '[]' CLEAN | jq -c --arg b "the server reads $land/homes" '.body = $b'
+  snap MERGED "$H" false '[]' MERGED; } > "$land/seq"
+run_land 0
 
 # Self-test: push adopts a publish that stopped before syncing: GitHub holds a
 # copy of HEAD (same tree, parent already local) that HEAD does not contain.
@@ -507,6 +528,19 @@ printf 'b\n' > "$land/repo/f" && rg commit -qam work
 rg commit-tree "$(rg rev-parse 'HEAD^{tree}')" -p "$(rg rev-parse HEAD^)" -m published > "$land/branch_sha"
 lane 0 "$land/repo" push 7
 [ "$(rg rev-parse HEAD)" = "$(cat "$land/branch_sha")" ] || fail "self-test: push did not adopt the published copy of HEAD"
+# #103: a private value in the commit message is refused before any remote call.
+: > "$land/calls"
+rg commit -q --allow-empty -m noop -m "see $land/home/notes"
+lane 1 "$land/repo" push 7
+printf '%s\n' "$out" | grep -q 'commit message.*(home directory)' || fail "self-test: push did not name the field and kind: $out"
+[ ! -s "$land/calls" ] || fail "self-test: push reached the remote with private text: $(cat "$land/calls")"
+rg reset -q --hard HEAD^
+# A checkout reached through a symlink is private under that path too.
+ln -s repo "$land/link"; mkdir "$land/repo/sub"
+rg commit -q --allow-empty -m "see $(cd "$land/link" && pwd)/f"
+lane 1 "$land/link/sub" push 7
+printf '%s\n' "$out" | grep -q 'commit message.*(checkout path)' || fail "self-test: push missed the symlinked checkout path: $out"
+rmdir "$land/repo/sub"; rg reset -q --hard HEAD^
 rg commit -q --allow-empty -m noop
 lane 0 "$land/repo" push 7
 [ "$(rg rev-parse HEAD)" = "$(cat "$land/branch_sha")" ] || fail "self-test: push left HEAD off the PR head when nothing changed"
