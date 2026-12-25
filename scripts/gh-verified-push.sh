@@ -115,6 +115,8 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "Not inside a git work tree." >&2
   exit 1
 fi
+# git diff names paths from the top level, git ls-tree from the current directory.
+cd "$(git rev-parse --show-toplevel)"
 
 if [ "$dry_run" = false ] && [ -n "$(git status --porcelain)" ]; then
   echo "Working tree is dirty. Commit or stash before verified push." >&2
