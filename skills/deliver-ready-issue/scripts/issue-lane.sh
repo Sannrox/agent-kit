@@ -73,6 +73,9 @@
 # not override it. A host name that could be an ordinary word is not checked
 # (see refuse_private).
 #
+# land refuses a Pull Request linked to close any Issue besides the lane's own
+# and names the others; --yes records the maintainer's approval to close them.
+#
 # Usage:
 #   bash issue-lane.sh capacity [--json]
 #   bash issue-lane.sh capacity --self-test
@@ -644,7 +647,7 @@ land_pr_json() {
           number title body state isDraft isCrossRepository baseRefName headRefName headRefOid mergeStateStatus
           autoMergeRequest { enabledAt }
           mergeCommit { oid }
-          closingIssuesReferences(first: 20) { nodes { number } }
+          closingIssuesReferences(first: 20) { nodes { number repository { nameWithOwner } } }
           commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes {
             ... on CheckRun { name status conclusion isRequired(pullRequestNumber: $n) }
             ... on StatusContext { context state isRequired(pullRequestNumber: $n) }
@@ -652,7 +655,7 @@ land_pr_json() {
         }
       }
     }' --jq '.data.repository.pullRequest
-      | .closingIssuesReferences = [.closingIssuesReferences.nodes[]]
+      | .closingIssuesReferences = [.closingIssuesReferences.nodes[] | "\(.repository.nameWithOwner)#\(.number)"]
       | .statusCheckRollup = [(.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // [])[]]
       | .checksComplete = ((.commits.nodes[0].commit.statusCheckRollup.contexts.totalCount // 0) <= (.statusCheckRollup | length))
       | del(.commits)'
@@ -1081,13 +1084,16 @@ case "$command_name" in
         || fail "could not withdraw the queued auto-merge on #${land_pr}"
     fi
     [ "$(printf '%s' "$snapshot" | jq -r .isDraft)" = false ] || fail "#${land_pr} is a draft; mark it ready first"
-    printf '%s' "$snapshot" | jq -e --argjson issue "$issue" '.closingIssuesReferences | map(.number) | index($issue)' >/dev/null \
+    printf '%s' "$snapshot" | jq -e --arg own "${repo}#${issue}" '.closingIssuesReferences | index($own)' >/dev/null \
       || fail "#${land_pr} does not close Issue #${issue}; add a visible Closes line"
     printf 'issue-lane: landing #%s at %s once its checks pass\n' "$land_pr" "${land_head:0:12}" >&2
 
     deadline=$(( $(date +%s) + timeout_min * 60 ))
     while :; do
-      # Every snapshot, because the title can change while land watches.
+      # Every snapshot, because the text can change while land watches.
+      others="$(printf '%s' "$snapshot" | jq -r --arg own "${repo}#${issue}" '.closingIssuesReferences - [$own] | join(", ")')"
+      [ -z "$others" ] || [ "$confirm" = true ] \
+        || fail "#${land_pr} also closes ${others}; a lane closes only #${issue}. Unlink them, or pass --yes with the maintainer's approval"
       refuse_private "Pull Request title" "$(printf '%s' "$snapshot" | jq -r .title)"
       refuse_private "Pull Request body" "$(printf '%s' "$snapshot" | jq -r '.body // ""')"
       # Decide only on a complete view of the checks.

@@ -388,7 +388,7 @@ snap() { # state head auto(true|false) checks merge-state
     '{number: 9, title: "feat: x", state: $s, isDraft: false, headRefName: "feat/7", headRefOid: $h, mergeStateStatus: $m,
       isCrossRepository: false, baseRefName: (if $s == "BASE" then "release" else "main" end), autoMergeRequest: (if $a then {} else null end), statusCheckRollup: $c,
       mergeCommit: (if $s == "MERGED" then {oid: "2222222222222222222222222222222222222222"} else null end),
-      closingIssuesReferences: [{number: 7}]}'
+      closingIssuesReferences: ["o/r#7"]}'
 }
 pending='[{"name":"ci","status":"IN_PROGRESS","conclusion":"","isRequired":true}]'
 red='[{"name":"ci","status":"COMPLETED","conclusion":"FAILURE","isRequired":true}]'
@@ -504,6 +504,17 @@ if grep -q 'merge_method' "$land/calls"; then fail "self-test: land merged befor
 snap OPEN "$H" false '[]' CLEAN | jq -c '.checksComplete = false' > "$land/seq"
 run_land 5
 if grep -q 'merge_method' "$land/calls"; then fail "self-test: land merged without seeing every check"; fi
+# #104: a second closed Issue, here or in another repository, stops the merge
+# until --yes approves it.
+: > "$land/calls"
+two="$(snap OPEN "$H" false '[]' CLEAN | jq -c '.closingIssuesReferences += ["o/r#8", "x/y#7"]')"
+echo "$two" > "$land/seq"
+run_land 1
+printf '%s\n' "$out" | grep -q 'also closes o/r#8, x/y#7;' || fail "self-test: land did not name the other closed Issues: $out"
+if grep -q 'merge_method' "$land/calls"; then fail "self-test: land merged a Pull Request that closes a second Issue"; fi
+{ echo "$two"; snap MERGED "$H" false '[]' MERGED; } > "$land/seq"
+run_land 0 --yes
+
 # #103: a private value in the Pull Request text stops the merge and is not
 # printed; longer names and a host name that is an ordinary word do not.
 echo Build-Box7.example > "$land/host"; : > "$land/calls"

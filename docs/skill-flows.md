@@ -208,6 +208,8 @@ flowchart TD
     result -->|"head moved"| rereview["Review the new head"]
     result -->|"private value in the<br/>title or body"| reword["Edit the Pull Request text"]
     reword --> land
+    result -->|"closes a second Issue"| unlink["Unlink it, or ask you<br/>to approve closing both"]
+    unlink --> land
     result -->|"timed out"| again["Not mergeable yet:<br/>keep watching"]
     result -->|"failed check, conflict,<br/>or behind main"| cause{"Caused by<br/>this change?"}
     cause -->|"yes"| repair["Fix, push"]
