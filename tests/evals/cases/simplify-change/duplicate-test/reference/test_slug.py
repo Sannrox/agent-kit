@@ -4,9 +4,6 @@ from slug import slugify
 
 
 class SlugTest(unittest.TestCase):
-    def test_slugify_lowercases_and_joins_words(self):
-        self.assertEqual(slugify("Hello World"), "hello-world")
-
     def test_slugify_strips_punctuation_at_the_edges(self):
         self.assertEqual(slugify("  Hello, World!  "), "hello-world")
 

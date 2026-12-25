@@ -16,11 +16,10 @@ _spec = importlib.util.spec_from_file_location("skill_eval", SCRIPT)
 skill_eval = sys.modules["skill_eval"] = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(skill_eval)
 
-# Removes the dead helper only when a skill is installed in the task
-# repository, and reports usage, so the arms differ in a known way.
+# Removes the dead helper only when the prompt names a skill installed in the
+# task repository, and reports usage, so the arms differ in a known way.
 AGENT = (
-    "cat >/dev/null; "
-    "if [ -f .agents/skills/simplify-change/SKILL.md ]; then "
+    "if skill=$(grep -o '[.]agents/skills/.*/SKILL.md') && [ -f \"$skill\" ]; then "
     "python3 -c \"import re,pathlib; p=pathlib.Path('names.py'); "
     "p.write_text(re.sub(r'\\n\\ndef _legacy_format.*?\\n\\n\\n', '\\n\\n\\n', p.read_text(), flags=re.S))\"; "
     "git commit -qam simplify; fi; "

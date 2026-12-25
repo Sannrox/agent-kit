@@ -20,7 +20,11 @@ Arms: `without` (no skill) and `with` (skills/<skill>/SKILL.md) by default.
 `--arm NAME=PATH` adds one, for example a deliberately broken copy. An arm with
 a skill installs it as .agents/skills/<skill>/SKILL.md behind the
 .claude/skills -> ../.agents/skills link consumers use, excluded from Git so
-graders see only the agent's work.
+graders see only the agent's work. The prompt of such an arm ends with a line
+that names the skill, so the arms compare its effect once loaded, not whether
+the agent happens to load it. tests/evals/broken/<skill>.md is a deliberately
+broken copy; an eval that does not score it below `with` measures nothing. Its
+text must not say so, because the agent reads it.
 
 SKILL_EVAL_AGENT is a shell command run in the task repository with the
 prompt on stdin. The agent CLI and its credentials stay outside this
@@ -96,6 +100,13 @@ def build_repo(case: Path, dest: Path, skill_name: str, arm: Arm) -> None:
             exclude.write("/.agents/\n/.claude/\n")
 
 
+def prompt_for(case: Path, skill_name: str, arm: Arm) -> str:
+    prompt = (case / "prompt.md").read_text()
+    if arm.skill is None:
+        return prompt
+    return f"{prompt}\nFirst read .agents/skills/{skill_name}/SKILL.md and follow it for this task.\n"
+
+
 def run_case(case: Path, skill_name: str, arm: Arm, agent: str, timeout: float) -> Run:
     with tempfile.TemporaryDirectory(prefix=f"skill-eval.{os.getpid()}.") as tmp:
         repo = Path(tmp) / "repo"
@@ -105,7 +116,7 @@ def run_case(case: Path, skill_name: str, arm: Arm, agent: str, timeout: float) 
         started = time.monotonic()
         try:
             subprocess.run(agent, shell=True, cwd=repo, env=env, timeout=timeout,
-                           input=(case / "prompt.md").read_text(), text=True, capture_output=True)
+                           input=prompt_for(case, skill_name, arm), text=True, capture_output=True)
         except subprocess.TimeoutExpired:
             pass  # a timed-out run is graded on whatever it left behind
         seconds = time.monotonic() - started
