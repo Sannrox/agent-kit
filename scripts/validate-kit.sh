@@ -305,6 +305,11 @@ printf '%s\n' "$out" | grep -q 'files changed: 3$' || fail "self-test: fixture s
 printf '%s\n' "$out" | grep -q '^Warning: new-exec.sh is 100755' || fail "self-test: no warning for added new-exec.sh: $out"
 printf '%s\n' "$out" | grep -q '^Warning: plain.sh is 100755' || fail "self-test: no warning for plain.sh made 100755: $out"
 if printf '%s\n' "$out" | grep -q '^Warning: old-exec.sh'; then fail "self-test: modified old-exec.sh keeps 100755 and needs no warning: $out"; fi
+# A publish from a subdirectory resolves the same paths.
+mkdir "$push/repo/sub"
+out="$(cd "$push/repo/sub" && PATH="$push/bin:$PATH" bash "$ROOT/scripts/gh-verified-push.sh" \
+  --repo o/r --branch b --expected-oid "$base" --dry-run 2>&1)" || fail "self-test: gh-verified-push failed from a subdirectory: $out"
+rmdir "$push/repo/sub"
 # #63: adding a symlink, or retyping a path to or from one, is refused before
 # any GitHub call, naming the path; deleting one is publishable.
 dry_push() { (cd "$push/repo" && PATH="$push/bin:$PATH" bash "$ROOT/scripts/gh-verified-push.sh" \
