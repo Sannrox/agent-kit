@@ -73,7 +73,11 @@ force-pushing protected branches, or weakening repository protections.
    Request checks are still running is waiting, not stalled: leave it. Stop a
    leftover process of the previous lane only after the takeover. Never
    release and claim again to take a lane over; that deletes its branch and
-   leaves the Issue unclaimed in between. A lane that is not stalled on this
+   leaves the Issue unclaimed in between. A lane on any machine whose hint says
+   the lease expired (nothing published and not renewed for 120 minutes,
+   `ISSUE_LANE_LEASE_MINUTES`) is taken over the same way when a lane is free;
+   without a worktree here, continue at step 2.3. A lane that is neither
+   expired nor stalled on this
    machine is taken over only when the user directs it, with
    `takeover <issue> --yes`. A claim without a lane owner, or idle for six
    hours or more, is reported as a hint; it is still not yours. An assignment
@@ -106,8 +110,11 @@ ambiguous. Report the smallest action that would unblock delivery.
    creation, assigns you, comments the lane owner and a hash of a fresh lane
    token on the Issue, and prints the branch, base SHA, and the token. Keep the
    token in your own session, never on GitHub, in the repository, or in a path
-   another agent reads, and pass it as `LANE_TOKEN` to `check`, `release`,
-   `push`, and `land`. A lost token makes the lane look foreign: ask the
+   another agent reads, and pass it as `LANE_TOKEN` to `check`, `heartbeat`,
+   `release`, `push`, and `land`. Until the first `push`, renew the lease at
+   least once an hour with `heartbeat <issue>` (`check` renews it too), also
+   while you wait; otherwise another agent may take the lane over. When
+   `heartbeat` exits 3, the lane is no longer yours: stop and report. A lost token makes the lane look foreign: ask the
    maintainer rather than take it over. Exit code 3 means another machine claimed
    first or the repository has no free lane under the three-lane limit
    (`issue-lane.sh capacity` shows the count): stop and report; do not create

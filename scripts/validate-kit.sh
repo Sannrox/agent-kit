@@ -328,7 +328,8 @@ out="$(dry_push "$base")" || fail "self-test: gh-verified-push refused deleting 
 # Issue #7 has the claim branch feat/7 and one owner marker (comments).
 # Comments are stateful: deleting one removes it, `gh issue comment` appends
 # id 99 (after the markers in rival, when that file exists), and marker_gone
-# makes a marker delete fail as if another caller had removed it.
+# makes a marker delete fail as if another caller had removed it. Editing one
+# sets updated_at to now. The branch is as many commits ahead as ahead says.
 land="$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-land.$$.XXXXXX")"; trap 'rm -rf "$tmp" "$fr" "$ci" "$push" "$land"' EXIT
 mkdir -p "$land/bin"
 cat > "$land/bin/gh" <<'FAKE'
@@ -343,7 +344,13 @@ case "$*" in
   "api repos/o/r/issues/7/comments"*) cat "$FAKE/comments" ;;
   "api repos/o/r/collaborators/"*) echo true ;;
   "api repos/o/r/git/matching-refs/heads/"*) echo '[{"ref":"refs/heads/feat/7","object":{"sha":"x"}}]' ;;
-  "pr list"*) echo '[]' ;;
+  "api repos/o/r/issues?state=open"*) echo '[{"number":7}]' ;;
+  "api repos/o/r/pulls?state=closed"*) echo '[]' ;;
+  "pr list"*) cat "$FAKE/prs" 2>/dev/null || echo '[]' ;;
+  "api -X PATCH repos/o/r/issues/comments/"*) echo "${*:1:4}" >> "$FAKE/calls"
+    jq -c --argjson id "${4##*/}" --arg body "${6#body=}" \
+      'map(if .id == $id then .body = $body | .updated_at = (now | todate) else . end)' "$FAKE/comments" > "$FAKE/comments.new" \
+      && mv "$FAKE/comments.new" "$FAKE/comments" ;;
   "api repos/o/r/commits/feat/7 --jq .commit.committer.date") echo 2026-01-01T00:00:00Z ;;
   "api graphql"*) case "$*" in *--input*) cat >> "$FAKE/graphql_in" ;; esac; head -n 1 "$FAKE/seq"; [ "$(wc -l < "$FAKE/seq")" -gt 1 ] && sed -i.bak 1d "$FAKE/seq"; true ;;
   "api -X DELETE repos/o/r/issues/comments/"*) [ -f "$FAKE/marker_gone" ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -357,6 +364,7 @@ case "$*" in
   "pr merge"* | "api -X DELETE"* | "api -X PUT"* | "api -X POST"*) echo "$*" >> "$FAKE/calls" ;;
   "api repos/o/r --jq .node_id") echo R_1 ;;
   "api repos/o/r/git/commits/"*) printf '{"tree":{"sha":"%s"}}\n' "$(cat "$FAKE/tree")" ;;
+  "api repos/o/r/compare/main...feat/7 --jq .ahead_by") cat "$FAKE/ahead" ;;
   "api repos/o/r/compare/"*) echo ahead ;;
   "api repos/o/r/commits/"*) echo true ;;
   *) echo "fake gh: unexpected $*" >&2; exit 1 ;;
@@ -422,6 +430,7 @@ printf '%s\n' "$out" | grep -q LANE_AGENT || fail "self-test: claim without LANE
 lane 0 "$land" check 7 --json
 printf '%s' "$out" | jq -e '.verdict == "mine" and .mine and .owner.agent == "a"' >/dev/null \
   || fail "self-test: check with the claim token is not mine: $out"
+: > "$land/calls" # that check renewed the lease; nothing below may change the lane
 lane_token=wrong lane 3 "$land" check 7 --json
 printf '%s' "$out" | jq -e '.verdict == "claimed" and (.mine | not)' >/dev/null \
   || fail "self-test: check with a wrong token is not claimed: $out"
@@ -690,4 +699,36 @@ echo '[{"id":50,"created_at":"2026-02-01T00:00:00Z","user":{"login":"me"},"body"
 lane_agent=b lane_token=wrong lane 3 "$land/repo" takeover 7
 [ "$(owners)" = rival ] || fail "self-test: the later of two takeovers did not withdraw: $(cat "$land/comments")"
 rm "$land/rival"
+
+# Self-test: an empty claim expires once its owner stops renewing the lease.
+# $land has no lane worktree, as on another machine; $land/repo has one.
+expired7() { marker7; echo 0 > "$land/ahead"; jq -c '.[0].updated_at = "2026-01-01T00:00:00Z"' "$land/comments" > "$land/c" && mv "$land/c" "$land/comments"; }
+cap() { lane 0 "${2:-$land}" capacity --json; printf '%s' "$out" | jq -e "$1" >/dev/null || fail "self-test: lease capacity, expected $1: $out"; }
+counted='.used == 1 and .orphan_claim_branches == ["feat/7"] and .expired_claim_branches == []'
+expired7; cap '.used == 0 and .remaining == 3 and .orphan_claim_branches == [] and .expired_claim_branches == ["feat/7"]'
+echo 1 > "$land/ahead"; cap "$counted"
+lane_agent=b lane_token=wrong lane 3 "$land" takeover 7
+expired7; touch "$land/repo/live"; cap "$counted" "$land/repo"; rm "$land/repo/live"
+echo '[{"number":9,"headRefName":"feat/7","closes":1,"isDraft":true,"state":"OPEN","updatedAt":"x","author":{"login":"me"}}]' > "$land/prs"
+cap '.used == 1 and .expired_claim_branches == []'
+lane_agent=b lane_token=wrong lane 3 "$land" takeover 7
+rm "$land/prs"
+# Only the owner renews, and a renewed lane is live and still owned.
+lane_token=wrong lane 3 "$land" heartbeat 7
+[ ! -s "$land/calls" ] || fail "self-test: a lane that is not mine was changed: $(cat "$land/calls")"
+lane_token=lane-token-7
+for renew in heartbeat check; do
+  expired7; lane 0 "$land" "$renew" 7; cap "$counted"
+  lane 0 "$land" "$renew" 7 # a second renewal finds the marker of the first
+  [ "$(jq -r '.[0].body' "$land/comments" | grep -o renewed-at | wc -l | tr -d ' ')" = 1 ] || fail "self-test: $renew did not replace the renewal time"
+  lane_token=wrong lane 3 "$land" check 7 --json
+  printf '%s' "$out" | jq -e '.idle_hours == 0' >/dev/null || fail "self-test: a lane renewed by $renew looks idle: $out"
+done
+# Another machine takes an expired lane over; the late owner is fenced.
+expired7
+ISSUE_LANE_LIMIT=1 lane_agent=b lane_token=wrong lane 0 "$land" takeover 7
+[ "$(taken .basis)" = expired ] && [ "$(owners)" = b ] || fail "self-test: takeover of an expired lane did not move it: $out"
+if grep -q 'git/refs' "$land/calls"; then fail "self-test: takeover of an expired lane touched the branch"; fi
+for late in heartbeat push; do lane 3 "$land" "$late" 7; done
+lane 1 "$land" release 7
 printf 'agent-kit validation passed\n'
