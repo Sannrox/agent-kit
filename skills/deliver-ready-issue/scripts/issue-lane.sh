@@ -27,15 +27,28 @@
 # marker it no longer finds, and an interrupted takeover leaves a lane without
 # an owner, which takeover accepts again. It needs no approval when
 # $LANE_TOKEN owns the lane, or when the lane's worktree is on this machine
-# and no file in it changed for ISSUE_LANE_STALL_MINUTES (default 30); any
-# other takeover needs --yes. The new owner continues in that worktree,
+# and no file in it changed for ISSUE_LANE_STALL_MINUTES (default 30), or when
+# the claim's lease expired and a lane is free; any other takeover needs --yes.
+# The new owner continues in the worktree on this machine when there is one,
 # uncommitted work included.
+#
+# The lease is how a lane that has published nothing shows other machines that
+# it is alive. The owner renews it with heartbeat or check, which edit the
+# owner marker; GitHub's edit time of the marker is the lease clock, so a
+# marker written before leases existed expires the same way. A claim is expired
+# when its marker was not edited for ISSUE_LANE_LEASE_MINUTES (default 120) and
+# nothing else shows work: no commit on the claim branch, no open Pull Request,
+# no file changed within ISSUE_LANE_STALL_MINUTES in a worktree on this
+# machine. An expired claim is never deleted, only taken over. A claim without
+# an owner marker has no lease and never expires.
 #
 # capacity counts lanes in progress repository-wide against the lane limit
 # (ISSUE_LANE_LIMIT, default 3): draft Pull Requests from claim branches plus
 # claim branches without one whose Issue is open. A ready Pull Request has
 # finished verification and review and only waits on CI and the merge: it is
-# reported as landing, never counted. A claim branch whose Issue is closed or
+# reported as landing, never counted. A claim whose lease expired is reported,
+# never counted, so a late renewal can put the repository over the limit until
+# a lane finishes. A claim branch whose Issue is closed or
 # whose Pull Request merged is stale: reported, never counted. claim
 # refuses when no capacity remains, and deletes its new branch again if a
 # concurrent claim pushed the repository over the limit.
@@ -80,22 +93,23 @@
 #   bash issue-lane.sh capacity [--json]
 #   bash issue-lane.sh capacity --self-test
 #   bash issue-lane.sh check <issue> [--json]
+#   bash issue-lane.sh heartbeat <issue>
 #   LANE_AGENT=<name> bash issue-lane.sh claim <issue> [--dry-run]
 #   LANE_AGENT=<name> bash issue-lane.sh takeover <issue> [--dry-run] [--yes]
 #   bash issue-lane.sh release <issue> [--yes]
 #   bash issue-lane.sh push <issue> [--rebased] [--yes]
 #   bash issue-lane.sh land <issue> --pr <number> [--head <sha>] [--timeout-min <n>]
 #       [--accept-failed <check>]... [--yes]
-# Pass LANE_TOKEN=<token printed by claim or takeover> to check, release, push,
-# and land.
+# Pass LANE_TOKEN=<token printed by claim or takeover> to check, heartbeat,
+# release, push, and land.
 #
 # Exit codes: 0 unclaimed, mine, done, capacity left, or merged and confirmed;
-# 3 claimed by another lane, not your lane (push, land), a lane that may not be
-# taken over without approval or that another takeover won, or no lane capacity
-# left; 4 head moved (review and
-# land the new head); 5 merge blocked (failed check, conflict, or behind main);
-# 6 not mergeable yet when the watch timed out (land again to keep watching);
-# 7 merged but a postcondition is unconfirmed (land again to recheck); 1 error.
+# 3 claimed by another lane, not your lane (heartbeat, push, land), a lane that
+# may not be taken over without approval or that another takeover won, or no
+# lane capacity left; 4 head moved (review and land the new head); 5 merge
+# blocked (failed check, conflict, or behind main); 6 not mergeable yet when
+# the watch timed out (land again to keep watching); 7 merged but a
+# postcondition is unconfirmed (land again to recheck); 1 error.
 # Requires an authenticated gh, git, and jq (--self-test needs only jq). Run
 # inside the repository.
 # ISSUE_LANE_POLL_SECONDS (default 60) sets how often land polls.
@@ -106,6 +120,7 @@ set -euo pipefail
 KIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 STALE_HOURS=6
 STALL_MINUTES="${ISSUE_LANE_STALL_MINUTES:-30}"
+LEASE_MINUTES="${ISSUE_LANE_LEASE_MINUTES:-120}"
 LANE_LIMIT="${ISSUE_LANE_LIMIT:-3}"
 POLL_SECONDS="${ISSUE_LANE_POLL_SECONDS:-60}"
 
@@ -128,7 +143,7 @@ require_tools() {
 
 command_name="${1:-}"
 case "$command_name" in
-  capacity | check | claim | takeover | release | push | land) ;;
+  capacity | check | heartbeat | claim | takeover | release | push | land) ;;
   -h | --help | "") usage 0 ;;
   *) usage ;;
 esac
@@ -179,6 +194,9 @@ case "$command_name" in
   capacity)
     [ "$dry_run" = false ] && [ "$confirm" = false ] || fail "capacity does not take --dry-run or --yes"
     ;;
+  heartbeat)
+    [ "$json_output" = false ] && [ "$dry_run" = false ] && [ "$confirm" = false ] || fail "heartbeat takes no options"
+    ;;
 esac
 [ "$command_name" = land ] || { [ -z "$land_pr$land_head" ] && [ "$accepted_failures" = '[]' ]; } \
   || fail "--pr, --head, and --accept-failed belong to land"
@@ -186,6 +204,7 @@ esac
 [ "$command_name" = push ] || [ "$rebased" = false ] || fail "--rebased belongs to push"
 printf '%s' "$LANE_LIMIT" | grep -Eq '^[1-9][0-9]*$' || fail "ISSUE_LANE_LIMIT must be a positive whole number"
 printf '%s' "$STALL_MINUTES" | grep -Eq '^[1-9][0-9]*$' || fail "ISSUE_LANE_STALL_MINUTES must be a positive whole number"
+printf '%s' "$LEASE_MINUTES" | grep -Eq '^[1-9][0-9]*$' || fail "ISSUE_LANE_LEASE_MINUTES must be a positive whole number"
 lane_agent="${LANE_AGENT:-}"
 lane_token="${LANE_TOKEN:-}"
 { [ "$command_name" != claim ] && [ "$command_name" != takeover ]; } \
@@ -220,12 +239,35 @@ capacity_from_json() {
     | ($lane_prs | length) + ($orphans | length) as $used
     | {limit: $limit, used: $used, remaining: ([$limit - $used, 0] | max),
        implementation_prs: $lane_prs, landing_prs: $landing_prs,
-       orphan_claim_branches: $orphans, stale_claim_branches: $stale}'
+       orphan_claim_branches: $orphans, expired_claim_branches: [], stale_claim_branches: $stale}'
 }
 
-# Fetch the four listings from GitHub. Returns non-zero when any listing fails,
-# so a partial view never passes for spare capacity.
+# Lane capacity from GitHub: the four listings, then the lease of each orphan
+# claim branch. Returns non-zero when any read fails, so a partial view never
+# passes for spare capacity.
 live_capacity_json() {
+  local report marker branch issue code expired='[]'
+  report="$(listed_capacity_json)" || return 1
+  # An Issue with two claim branches is ambiguous; both keep counting.
+  while IFS=$'\t' read -r issue branch; do
+    [ -n "$issue" ] || continue
+    marker="$(claim_marker_json)" || return 1
+    code=0
+    lease_expired "$marker" "$branch" "$(local_lane_json "$(jq -cn --arg b "$branch" '[$b]')")" || code=$?
+    case "$code" in
+      0) expired="$(jq -c --arg b "$branch" '. + [$b]' <<< "$expired")" ;;
+      1) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$(printf '%s' "$report" | jq -r '
+    [.orphan_claim_branches[] | {name: ., issue: capture("^[^/]+/(?<n>[0-9]+)").n}]
+    | group_by(.issue)[] | select(length == 1) | .[0] | "\(.issue)\t\(.name)"')"
+  printf '%s' "$report" | jq --argjson expired "$expired" '
+    .orphan_claim_branches -= $expired | .expired_claim_branches = $expired
+    | .used -= ($expired | length) | .remaining = ([.limit - .used, 0] | max)'
+}
+
+listed_capacity_json() {
   {
     gh api "repos/${repo}/git/matching-refs/heads/" --paginate \
       | jq -sc '[.[][] | {name: (.ref | ltrimstr("refs/heads/")), sha: .object.sha}]' || exit 1
@@ -249,6 +291,7 @@ print_capacity() {
     "implementation PRs: \(.implementation_prs | list("#\(.number) \(.headRefName)"))",
     "landing PRs (not counted): \(.landing_prs | list("#\(.number) \(.headRefName)"))",
     "orphan claim branches: \(.orphan_claim_branches | list(.))",
+    "expired claim branches (not counted): \(.expired_claim_branches | list(.))",
     "stale claim branches: \(.stale_claim_branches | list(.))"'
 }
 
@@ -298,21 +341,9 @@ require_tools gh git jq
 repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 default_branch="$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)"
 
-if [ "$command_name" = capacity ]; then
-  report="$(live_capacity_json)" || fail "cannot load the listings for lane capacity"
-  print_capacity "$report"
-  [ "$(printf '%s' "$report" | jq .remaining)" -gt 0 ] || exit 3
-  exit 0
-fi
-
-login="$(gh api user --jq .login)"
-
 fetch_issue() {
   gh issue view "$issue" --json number,title,state,labels,assignees,closedByPullRequestsReferences
 }
-issue_json="$(fetch_issue)"
-issue_state="$(printf '%s' "$issue_json" | jq -r .state)"
-issue_title="$(printf '%s' "$issue_json" | jq -r .title)"
 
 # Derive the lane type deterministically so every machine computes the same
 # branch: Conventional Commit type in the title (bug -> fix), then the type
@@ -332,20 +363,27 @@ lane_type() {
         [["type:docs", "documentation"], "docs"], [["type:refactor"], "refactor"], [["type:research"], "research"]
         | select(any(.[0][]; IN($labels[]))) | .[1]) // "chore"'
 }
-lane_branch="$(lane_type)/${issue}"
+if [ "$command_name" != capacity ]; then
+  login="$(gh api user --jq .login)"
+  issue_json="$(fetch_issue)"
+  issue_state="$(printf '%s' "$issue_json" | jq -r .state)"
+  issue_title="$(printf '%s' "$issue_json" | jq -r .title)"
+  lane_branch="$(lane_type)/${issue}"
+fi
 
 sha256_short() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-16
 }
 
-# Hours since an ISO-8601 UTC timestamp.
-hours_since() {
+# Minutes since an ISO-8601 UTC timestamp.
+minutes_since() {
   local then_epoch
   then_epoch="$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$1" +%s 2>/dev/null || date -u -d "$1" +%s)"
-  printf '%s' $(( ($(date -u +%s) - then_epoch) / 3600 ))
+  printf '%s' $(( ($(date -u +%s) - then_epoch) / 60 ))
 }
 
-# The oldest claim marker comment: {id, created_at, agent, token_hash, count} or null.
+# The oldest claim marker comment:
+# {id, created_at, updated_at, body, agent, token_hash, count} or null.
 # A live claim has exactly one marker (claim posts it, release removes it), so
 # the oldest one wins and a later comment cannot replace the owner. Markers
 # count only when their author can push (claimants create the branch) and
@@ -366,7 +404,7 @@ claim_marker_json() {
     fi
   done
   printf '%s' "$markers" \
-    | jq -c '[.[] | {id, created_at,
+    | jq -c '[.[] | {id, created_at, updated_at, body,
            agent: (.body | capture("agent=(?<v>[a-z0-9-]+)").v),
            token_hash: (.body | capture("token-sha256=(?<v>[0-9a-f]+)").v)}]
         | if length == 0 then null else (sort_by(.created_at, .id) | first) + {count: length} end'
@@ -378,8 +416,33 @@ token_matches() {
     | jq -e --arg h "$(printf '%s' "$lane_token" | sha256_short)" '.token_hash == $h' >/dev/null
 }
 
-# push and land act as the lane's owner: refuse (exit 3) unless LANE_TOKEN
-# matches the owner marker, or --yes records the maintainer's approval.
+# Renew the lease of the lane $LANE_TOKEN owns. The edit must change the text to
+# move GitHub's edit time, so it records the time of the renewal. It fails when
+# a takeover or release removed the marker.
+renew_lease() {
+  local marker
+  marker="$(claim_marker_json)" && token_matches "$marker" || return 1
+  gh api -X PATCH "repos/${repo}/issues/comments/$(printf '%s' "$marker" | jq -r .id)" \
+    -f body="$(printf '%s' "$marker" | jq -r --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '.body | sub("(?<m><!-- issue-lane-claim agent=[a-z0-9-]+ token-sha256=[0-9a-f]+)[^>]*-->"; "\(.m) renewed-at=\($at) -->")')" \
+    >/dev/null
+}
+
+# Whether the lease of owner marker $1 on claim branch $2 expired, given the
+# local worktree $3 (local_lane_json). The caller rules out open Pull Requests
+# and other claim branches. Returns 0 expired, 1 live, 2 when GitHub could not
+# tell.
+lease_expired() {
+  local renewed ahead
+  renewed="$(printf '%s' "$1" | jq -r 'if . != null and .count == 1 then .updated_at // empty else empty end')"
+  [ -n "$renewed" ] && [ "$(minutes_since "$renewed")" -ge "$LEASE_MINUTES" ] || return 1
+  [ "$(printf '%s' "$3" | jq '. != null and (.quiet | not)')" = false ] || return 1
+  ahead="$(gh api "repos/${repo}/compare/${default_branch}...$2" --jq .ahead_by)" || return 2
+  [ "$ahead" = 0 ] || return 1
+}
+
+# heartbeat, push, and land act as the lane's owner: refuse (exit 3) unless
+# LANE_TOKEN matches the owner marker, or --yes records the maintainer's approval.
 require_mine() {
   local marker
   [ "$confirm" = false ] || return 0
@@ -390,15 +453,16 @@ require_mine() {
   exit 3
 }
 
-# Hours since the claim branch last moved, or since the claim marker, whichever is newer.
+# Hours since the claim branch last moved, or since the claim marker was recorded or
+# renewed, whichever is newer.
 idle_hours() {
   local marker="$1" newest="" branch_at
-  newest="$(printf '%s' "$marker" | jq -r '.created_at // empty')"
+  newest="$(printf '%s' "$marker" | jq -r '.updated_at // .created_at // empty')"
   if branch_at="$(gh api "repos/${repo}/commits/${lane_branch}" --jq .commit.committer.date 2>/dev/null)" \
     && [ -n "$branch_at" ] && { [ -z "$newest" ] || [[ "$branch_at" > "$newest" ]]; }; then
     newest="$branch_at"
   fi
-  if [ -n "$newest" ]; then hours_since "$newest"; else printf 'null'; fi
+  if [ -n "$newest" ]; then printf '%s' $(( $(minutes_since "$newest") / 60 )); else printf 'null'; fi
 }
 
 # The lane worktree on this machine: {path, quiet, stall_minutes} for the
@@ -465,14 +529,14 @@ assignment_json() {
     | jq -rs '[.[] | .[]? // empty] | map(select(.event == "assigned")) | sort_by(.created_at) | last | .created_at // empty')"
   age_hours=null
   if [ -n "$last_assigned" ]; then
-    age_hours="$(hours_since "$last_assigned")"
+    age_hours=$(( $(minutes_since "$last_assigned") / 60 ))
   fi
   printf '%s' "$issue_json" | jq -c --arg at "${last_assigned:-}" --argjson age "$age_hours" \
     '{assignees: [.assignees[].login], last_assigned_at: (if $at == "" then null else $at end), age_hours: $age}'
 }
 
 report_json() {
-  local branches prs assignment marker owner mine idle verdict hint local_lane
+  local branches prs assignment marker owner mine idle verdict hint local_lane expired=false
   branches="$(claim_branches_json)"
   local_lane="$(local_lane_json "$branches")"
   prs="$(open_prs_json "$branches")"
@@ -501,8 +565,14 @@ report_json() {
       verdict=mine
     else
       idle="$(idle_hours "$marker")"
+      if [ "$prs" = '[]' ] && [ "$(printf '%s' "$branches" | jq length)" -eq 1 ] \
+        && lease_expired "$marker" "$(printf '%s' "$branches" | jq -r '.[0]')" "$local_lane"; then
+        expired=true
+      fi
       if [ "$(printf '%s' "$marker" | jq '.count // 0')" -gt 1 ]; then
         hint="several lane owner markers on the Issue; the oldest counts; ask the maintainer to clean up"
+      elif [ "$expired" = true ]; then
+        hint="lease expired: not renewed for ${LEASE_MINUTES}m and nothing published; take it over with takeover ${issue}"
       elif [ "$(printf '%s' "$local_lane" | jq '.quiet // false')" = true ]; then
         hint="stalled on this machine: no file in $(printf '%s' "$local_lane" | jq -r .path) changed for ${STALL_MINUTES}m; take it over with takeover ${issue}"
       elif [ "$marker" = null ]; then
@@ -512,15 +582,16 @@ report_json() {
       fi
     fi
   fi
-  owner="$(printf '%s' "$marker" | jq -c 'if . == null then null else {agent, claimed_at: .created_at, marker_id: .id} end')"
+  owner="$(printf '%s' "$marker" | jq -c 'if . == null then null else {agent, claimed_at: .created_at, renewed_at: .updated_at, marker_id: .id} end')"
   jq -n \
     --arg repo "$repo" --argjson issue "$issue" --arg title "$issue_title" --arg state "$issue_state" \
     --arg lane_branch "$lane_branch" --argjson branches "$branches" --argjson prs "$prs" \
     --argjson assignment "$assignment" --argjson owner "$owner" --argjson idle "$idle" --argjson mine "$mine" \
+    --argjson expired "$expired" \
     --argjson local_lane "$local_lane" --arg verdict "$verdict" --arg hint "$hint" \
     '{repo: $repo, issue: $issue, title: $title, state: $state, lane_branch: $lane_branch,
       claim_branches: $branches, open_prs: $prs, assignment: $assignment,
-      owner: $owner, mine: $mine, idle_hours: $idle, local_worktree: $local_lane,
+      owner: $owner, mine: $mine, lease_expired: $expired, idle_hours: $idle, local_worktree: $local_lane,
       verdict: $verdict, hint: (if $hint == "" then null else $hint end)}'
 }
 
@@ -536,7 +607,7 @@ print_report() {
     "claim branches: \(if (.claim_branches | length) == 0 then "none" else (.claim_branches | join(", ")) end)",
     "open PRs: \(if (.open_prs | length) == 0 then "none" else ([.open_prs[] | "#\(.number) \(if .isDraft then "draft" else "ready" end) \(.headRefName) by \(.author.login) updated \(.updatedAt)"] | join("; ")) end)",
     "assignees: \(if (.assignment.assignees | length) == 0 then "none" else (.assignment.assignees | join(", ")) + " (assigned \(.assignment.last_assigned_at // "unknown"), \(.assignment.age_hours // "?")h ago)" end)",
-    "lane owner: \(if .owner then "\(.owner.agent) (claimed \(.owner.claimed_at))" else "unknown" end)\(if .idle_hours != null then ", idle \(.idle_hours)h" else "" end)",
+    "lane owner: \(if .owner then "\(.owner.agent) (claimed \(.owner.claimed_at), renewed \(.owner.renewed_at // "never"))" else "unknown" end)\(if .idle_hours != null then ", idle \(.idle_hours)h" else "" end)",
     "local worktree: \(if .local_worktree then "\(.local_worktree.path), \(if .local_worktree.quiet then "no file changed for \(.local_worktree.stall_minutes)m" else "changed within \(.local_worktree.stall_minutes)m" end)" else "none on this machine" end)",
     "verdict: \(.verdict)\(if .hint then " — " + .hint else "" end)"'
 }
@@ -769,8 +840,24 @@ land_guard() {
 }
 
 case "$command_name" in
+  capacity)
+    report="$(live_capacity_json)" || fail "cannot load the listings for lane capacity"
+    print_capacity "$report"
+    [ "$(printf '%s' "$report" | jq .remaining)" -gt 0 ] || exit 3
+    ;;
+
+  heartbeat)
+    require_mine
+    renew_lease || fail "could not renew the lease of #${issue}; run check before continuing"
+    printf 'issue-lane: renewed the lease of #%s\n' "$issue" >&2
+    ;;
+
   check)
     report="$(report_json)"
+    if [ "$(printf '%s' "$report" | jq -r .verdict)" = mine ]; then
+      renew_lease \
+        || printf 'issue-lane: could not renew the lease of #%s\n' "$issue" >&2
+    fi
     print_report "$report"
     verdict_exit "$report"
     ;;
@@ -857,7 +944,7 @@ case "$command_name" in
     # The assignment is a visible hint only; never lose the token over it.
     gh issue edit "$issue" --add-assignee "@me" >/dev/null \
       || printf 'issue-lane: could not assign %s to #%s; the claim stands\n' "$login" "$issue" >&2
-    printf 'issue-lane: keep the token in your own session and pass LANE_TOKEN=<token> to check, release, push, and land.\n' >&2
+    printf 'issue-lane: keep the token in your own session and pass LANE_TOKEN=<token> to check, heartbeat, release, push, and land.\n' >&2
     printf 'issue-lane: never write it on GitHub, in the repository, or in a path another agent reads.\n' >&2
     jq -n --arg repo "$repo" --argjson issue "$issue" --arg branch "$lane_branch" \
       --arg base "$base_sha" --arg assignee "$login" --arg agent "$lane_agent" --arg token "$token" \
@@ -876,11 +963,20 @@ case "$command_name" in
       basis=token
     elif [ "$confirm" = true ]; then
       basis=approved
+    elif [ "$(printf '%s' "$report" | jq .lease_expired)" = true ]; then
+      # The lane was not counted while expired and counts again once taken over.
+      basis=expired
+      capacity="$(live_capacity_json)" || fail "cannot load the listings for lane capacity"
+      if [ "$(printf '%s' "$capacity" | jq .remaining)" -eq 0 ]; then
+        print_capacity "$capacity" >&2
+        printf 'issue-lane: lane limit reached; land or release a lane before taking over #%s\n' "$issue" >&2
+        exit 3
+      fi
     elif [ "$(printf '%s' "$report" | jq '.local_worktree.quiet // false')" = true ]; then
       basis=local-stall
     else
       print_report "$report" >&2
-      printf 'issue-lane: refusing to take over #%s: the lane is not yours and is not stalled on this machine; pass --yes with the maintainer'"'"'s approval\n' "$issue" >&2
+      printf 'issue-lane: refusing to take over #%s: the lane is not yours, not stalled on this machine, and its lease has not expired; pass --yes with the maintainer'"'"'s approval\n' "$issue" >&2
       exit 3
     fi
     old_marker_id="$(printf '%s' "$report" | jq -r '.owner.marker_id // empty')"
@@ -926,7 +1022,7 @@ case "$command_name" in
     # The assignment is a visible hint only; never lose the token over it.
     gh issue edit "$issue" --add-assignee "@me" >/dev/null \
       || printf 'issue-lane: could not assign %s to #%s; the takeover stands\n' "$login" "$issue" >&2
-    printf 'issue-lane: keep the token in your own session and pass LANE_TOKEN=<token> to check, release, push, and land.\n' >&2
+    printf 'issue-lane: keep the token in your own session and pass LANE_TOKEN=<token> to check, heartbeat, release, push, and land.\n' >&2
     printf 'issue-lane: never write it on GitHub, in the repository, or in a path another agent reads.\n' >&2
     jq -n --arg repo "$repo" --argjson issue "$issue" --arg branch "$takeover_branch" \
       --arg previous "$old_agent" --arg agent "$lane_agent" --arg basis "$basis" --arg token "$token" \

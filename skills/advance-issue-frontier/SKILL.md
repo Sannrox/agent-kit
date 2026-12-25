@@ -106,7 +106,8 @@ with `gh pr view --json state,mergeCommit`, not `git branch --merged`.
 
 Count lanes in progress as draft implementation Pull Requests plus claim
 branches without one, repository-wide; a ready Pull Request only waits on CI
-and the merge and does not count. Use
+and the merge and does not count, nor does a claim whose lease expired: report
+it as active but open to `issue-lane.sh takeover`. Use
 `bash "${AGENT_KIT_HOME:-$HOME/.agents/agent-kit}/skills/deliver-ready-issue/scripts/issue-lane.sh" capacity`
 (set `ISSUE_LANE_LIMIT` for a documented limit of two). Recommend no more
 candidates than the remaining capacity of the three-lane limit. Assigned or planned work is not a running

@@ -29,7 +29,8 @@ stalled lane. It is not an orchestration-only role.
 
    New lanes fit within the remaining capacity of the three-lane limit, which
    `capacity` counts: draft implementation Pull Requests plus claim branches
-   without one. Ready Pull Requests (landing) and stale claim branches are
+   without one. Ready Pull Requests (landing), expired claims, and stale claim
+   branches are
    reported but not counted. Do not
    count assigned or planned work as a running lane, and do not start a lane
    for an Issue whose check says `claimed`, even when your own login claimed
@@ -121,7 +122,8 @@ Lane brief
    LANE_TOKEN=<token> bash "${AGENT_KIT_HOME:-$HOME/.agents/agent-kit}/skills/deliver-ready-issue/scripts/issue-lane.sh" check <issue>
    ```
 
-   Do not end your turn while a lane you started is open, unless the
+   With the lane's token, `check` also renews its lease, so a lane you watch
+   never expires. Do not end your turn while a lane you started is open, unless the
    maintainer must answer. When you wait on a notification, also schedule a
    check that fires without one.
 4. A lane is stalled when `check` reports no file change in its worktree for
@@ -140,7 +142,7 @@ Lane brief
    included, or hand the lane and the new token to a new worker. Never
    release and claim again, and never open a second lane for the same Issue.
    A lane the lead did not claim is taken over without the maintainer only
-   when `check` reports it stalled on this machine; any other lane needs the
+   when `check` reports it stalled on this machine or its lease expired; any other lane needs the
    maintainer (`takeover <issue> --yes`).
 5. A blocked lane is reported and its claim kept until the maintainer decides.
    Never repurpose its branch or worktree for another Issue. A lane abandoned
