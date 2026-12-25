@@ -271,7 +271,8 @@ mark the Issue unless documented maintainer policy requires it.
    Like `push`, it refuses (exit 3) a lane that is not yours unless the
    maintainer approved `--yes`. It also refuses a Pull Request title or body
    that contains this machine's home directory, checkout path, or host name;
-   edit the text and land again. It watches the checks until every required
+   edit the text and land again. It refuses a Pull Request linked to close any
+   Issue besides the lane's own; a plain mention is fine. It watches the checks until every required
    check passes (every check when the repository requires none), naming any
    optional check still running, then squash-merges with local `HEAD` as the merge
    precondition (pass `--head <sha>` for another reviewed commit), so GitHub
