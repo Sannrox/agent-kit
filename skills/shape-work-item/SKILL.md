@@ -58,8 +58,13 @@ explicitly authorizes publishing to GitHub.
    one reference per line (`- #12`, `- <owner>/<repo>#34`). It is the only
    section `advance-issue-frontier` evaluates (it falls back to
    `## Dependencies` when this heading is absent); any other wording there leaves
-   the Issue to judgment on every run. Boundaries, gates, and related work go
-   in another section.
+   the Issue to judgment on every run. Boundaries and related work go in
+   another section and never gate delivery.
+   A gate that blocks delivery, such as an ADR that is not accepted yet or a
+   maintainer decision made elsewhere, is an Issue listed in this section; it
+   closes as completed when the gate is met. When the gate has no Issue, draft
+   one that asks for the decision, and keep the gated Issue in
+   `status:triage` until the reference exists.
 5. Settle open questions. A question left for the maintainer keeps the Issue
    in `status:triage` and stays in the body as an explicit question, never
    rewritten as a fact.
@@ -77,7 +82,7 @@ explicitly authorizes publishing to GitHub.
      that. Do not file the question.
    - The question of a `research` Issue is its outcome, not a blocker. The
      Issue is ready once the question, the time box, and the form of the
-     decision are named.
+     decision are named. Another open decision it waits on is a gate (step 4).
 6. Recommend labels (`type:*`, `area:*`, `status:ready` when no maintainer
    decision remains). Do not invent priority, assignment, or sprint.
 7. Milestones are release versions. A milestone is titled with the exact

@@ -72,7 +72,11 @@ flowchart TD
     many -->|"yes"| split["One Issue per finding. Group only<br/>findings that one fix closes"]
     many -->|"no"| draft
     split --> draft["Draft: problem, observable outcome, non-goals,<br/>acceptance evidence, area, risks,<br/>GitHub dependencies. Say how each claim is known;<br/>no design unless a validated constraint"]
-    draft --> known{"Bug whose problem<br/>is not verified?"}
+    draft --> gated{"Waits on a decision<br/>made elsewhere?"}
+    gated -->|"no"| known{"Bug whose problem<br/>is not verified?"}
+    gated -->|"yes, it has an Issue"| gateRef["List that Issue under<br/>GitHub dependencies"]
+    gated -->|"yes, no Issue yet"| gateDraft(["Stop: draft the decision Issue; this one stays<br/>in status:triage until it can reference it"])
+    gateRef --> known
     known -->|"yes"| unverified(["Stop: Issue stays in status:triage until the<br/>problem is reproduced or read from source"])
     known -->|"no"| kind{"What kind of<br/>open question is left?"}
     kind -->|"none"| ready["Recommend status:ready"]
@@ -109,7 +113,7 @@ flowchart TD
     dep -->|"ready"| claim{"Claim on GitHub?"}
     claim -->|"open Pull Request, claim branch,<br/>or assignment under six hours"| active["Active: report the lane owner"]
     claim -->|"assignment over six hours,<br/>no branch, no Pull Request"| hint["Ready, with an ownership hint<br/>for you to decide"]
-    claim -->|"none"| candidate["Ready candidate"]
+    claim -->|"none"| candidate["Ready candidate. An open gate described<br/>outside the dependency section is reported:<br/>it needs an Issue reference"]
     hint --> candidate
     candidate --> cap{"Lane capacity left<br/>under the three-lane limit?"}
     cap -->|"no"| queue["Listed, not recommended now"]
