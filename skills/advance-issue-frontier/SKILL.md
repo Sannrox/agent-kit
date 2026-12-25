@@ -66,12 +66,17 @@ Requests. Do not rely on a stale local backlog export.
    - treat a referenced closed Issue as delivered only when its closure state
      is consistent with the dependency wording; if it was closed as unplanned
      or superseded, require evidence that the dependent outcome remains valid;
-   - treat textual gates such as an active predecessor or external decision as
-     blocking until the Issue explicitly records them as delivered;
+   - treat a textual gate in the dependency section, such as an active
+     predecessor or external decision, as blocking until the Issue explicitly
+     records it as delivered;
    - treat an explicit statement that named prerequisites are complete as
      delivered evidence, but only when every referenced Issue or Pull Request
      agrees (closed as completed, or merged). A statement that contradicts
      live state is an anomaly, not evidence.
+   A gate that blocks delivery is an Issue listed in the dependency section
+   (`shape-work-item` step 4). Prose in any other section is context and does
+   not change the state. When it describes an open gate, report that the gate
+   needs an Issue reference.
 4. Keep `anomalous` Issues blocked and report the anomaly and contradictory
    status rather than guessing.
 
