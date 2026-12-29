@@ -119,9 +119,17 @@ A claim is stale once its Issue is closed or its Pull Request has merged; its
 owner or the maintainer removes it. A live lane changes owner only through
 `issue-lane.sh takeover <issue>`, which keeps the branch, Pull Request, and
 commits and fences the previous owner's token. It needs no confirmation when
-the caller holds the lane's token (the lead of the same parallel run), or when
+the caller holds the lane's token (the lead of the same parallel run), when
 the lane's worktree is on this machine and no file in it changed for 30
-minutes. Any other takeover requires the maintainer's confirmation (`--yes`).
+minutes, or when the claim's lease expired. Any other takeover requires the
+maintainer's confirmation (`--yes`).
+
+The lease shows other machines that a lane with nothing published is alive. Its
+owner renews it with `issue-lane.sh heartbeat <issue>` or `check` at least once
+an hour. It expires after 120 minutes without a renewal
+(`ISSUE_LANE_LEASE_MINUTES`), and only for a claim with an owner marker, no
+commits, no Pull Request, and no recent file change in a worktree on the
+machine that asks. Expiry deletes nothing.
 
 A lane claims before it implements, under Publish or Land authority or with an
 explicit claim authorization under Implement, using
@@ -181,9 +189,10 @@ Local isolation protects lanes that share a machine; it is not a claim.
 The three-lane limit counts lanes in progress visible on GitHub per
 repository: draft implementation Pull Requests plus claim branches without one
 (`bash skills/deliver-ready-issue/scripts/issue-lane.sh capacity`); `claim`
-refuses when none is free. A ready Pull Request has finished verification and
-review and only waits on CI and the merge, so it does not count. Assigned or
-planned work with neither is not a running lane.
+refuses when none is free. A claim whose lease expired does not count. A ready
+Pull Request has finished verification and review and only waits on CI and the
+merge, so it does not count. Assigned or planned work with neither is not a
+running lane.
 
 Parallel lanes must not collide. Collision surfaces in this repository are
 `skills/`, `templates/`, `scripts/check-consumer.sh`,
